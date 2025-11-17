@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32-CAM: Stream y Control</title>
+    <!-- Carga de Tailwind CSS para un diseño limpio y responsivo -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Estilos personalizados para la fuente y el fondo */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #1f2937; /* Fondo oscuro */
+        }
+        /* Ajuste para que el stream se vea bien */
+        #camera-stream {
+            width: 100%;
+            height: auto;
+            min-height: 200px;
+            object-fit: contain; /* Asegura que la imagen completa se muestre */
+            transition: transform 0.3s ease;
+        }
+        /* Animación para indicar que se está pulsando un botón */
+        .btn-active:active {
+            transform: scale(0.98);
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col items-center justify-center p-4">
+
+    <!-- Contenedor Principal -->
+    <div class="w-full max-w-2xl bg-gray-800 rounded-xl shadow-2xl p-6 space-y-6">
+
+        <!-- Título -->
+        <header class="text-center">
+            <h1 class="text-3xl font-bold text-white">ESP32-CAM: Visor y Control</h1>
+            <p id="status-message" class="text-sm text-green-400 mt-1">Conectado. Stream en vivo.</p>
+        </header>
+
+        <!-- Área del Stream de Video -->
+        <div class="relative bg-black rounded-lg overflow-hidden border-4 border-indigo-500/50">
+            <!-- 
+                La etiqueta <img> es CLAVE. Su src apunta a la ruta /stream que 
+                publica el servidor web del ESP32-CAM para el flujo MJPEG.
+            -->
+            <img id="camera-stream" 
+                 src="/stream" 
+                 alt="Stream de video en vivo del ESP32-CAM" 
+                 onerror="this.onerror=null; this.src='https://placehold.co/600x400/111827/ffffff?text=Cargando...'"
+                 class="rounded-md">
+            
+            <!-- Indicador de Carga sobre el video -->
+            <div id="loading-indicator" class="absolute inset-0 flex items-center justify-center bg-gray-800/80 text-white text-xl font-semibold hidden">
+                Cargando Stream...
+            </div>
+        </div>
+
+        <!-- Controles Principales -->
+        <div class="flex flex-col sm:flex-row justify-center space-y-4 sm:space-y-0 sm:space-x-4">
+            
+            <!-- Botón para Control del Flash (Linterna) -->
+            <button id="toggle-flash" 
+                    class="btn-active w-full sm:w-1/2 p-3 bg-yellow-500 hover:bg-yellow-600 text-gray-900 font-semibold rounded-lg transition duration-200 shadow-lg flex items-center justify-center space-x-2">
+                <!-- Icono de Lucide: Flash -->
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-zap-off"><polyline points="12.42 12.42 10 16 13 16 11.23 19.41 17 8 14 8"></polyline><line x1="2" x2="22" y1="2" y2="22"></line><line x1="8" x2="10" y1="6" y2="10"></line></svg>
+                <span id="flash-text">Encender Flash</span>
+            </button>
+
+            <!-- Botón para Tomar Foto (Captura) -->
+            <button id="capture-button" 
+                    class="btn-active w-full sm:w-1/2 p-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg transition duration-200 shadow-lg flex items-center justify-center space-x-2">
+                <!-- Icono de Lucide: Cámara -->
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-camera"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                <span>Tomar Foto</span>
+            </button>
+        </div>
+
+        <!-- Controles de Configuración (Opcional, se puede expandir con sliders) -->
+        <div class="pt-4 border-t border-gray-700 text-center">
+             <p class="text-sm text-gray-400">Ruta del Stream: <code class="bg-gray-700 p-1 rounded">/stream</code></p>
+             <p class="text-xs text-red-400 mt-2" id="ip-warning-message">
+                ADVERTENCIA: Si ves errores de conexión, **debes reemplazar la IP** en el script (línea 75) por la IP de tu ESP32 (ej: http://192.168.1.100).
+            </p>
+        </div>
+
+    </div>
+
+    <script>
+        // *******************************************************************
+        // FIX: Se define una URL base para resolver rutas relativas en 'fetch'.
+        // SI ESTÁS EJECUTANDO ESTE CÓDIGO EN UN NAVEGADOR LOCAL, DEBES PONER 
+        // AQUÍ LA IP COMPLETA DE TU ESP32 (ej: 'http://192.168.1.100').
+        // SI ESTÁS SUBIENDO ESTO AL ESP32, DÉJALO VACÍO ('') o déjalo así.
+        // *******************************************************************
+        const ESP32_BASE_URL = ''; // Si lo dejas vacío, funcionará en el ESP32. Para pruebas locales, usa la IP.
+        
+        const statusMessage = document.getElementById('status-message');
+        const flashButton = document.getElementById('toggle-flash');
+        const flashText = document.getElementById('flash-text');
+        const captureButton = document.getElementById('capture-button');
+        const cameraStream = document.getElementById('camera-stream');
+        const loadingIndicator = document.getElementById('loading-indicator');
+        
+        let isFlashOn = false;
+
+        // --- Funciones de Utilidad ---
+
+        /**
+         * Simula una llamada a la API del ESP32 y actualiza el estado.
+         * @param {string} endpoint - La ruta a llamar en el ESP32 (ej: '/control?var=flash&val=1').
+         * @returns {Promise<boolean>} Devuelve true si la llamada fue exitosa.
+         */
+        async function sendCommand(endpoint) {
+            const fullUrl = ESP32_BASE_URL + endpoint; // <-- USO DE LA IP BASE
+
+            statusMessage.textContent = `Enviando comando a ${fullUrl}...`;
+            statusMessage.classList.remove('text-green-400', 'text-red-400');
+            statusMessage.classList.add('text-yellow-400');
+
+            try {
+                // En un ESP32 real, usarías la IP del ESP32: http://192.168.4.1/toggle_flash
+                const response = await fetch(fullUrl, {
+                    method: 'GET', // Usamos GET o POST según como esté configurado el servidor ESP32
+                    // headers: { 'Content-Type': 'application/json' },
+                    // body: JSON.stringify({ value: 1 }) // Si usas POST con JSON
+                });
+
+                if (response.ok) {
+                    const result = await response.text();
+                    // Solo mostramos un fragmento del resultado para mantener el mensaje conciso
+                    const displayResult = result.length > 50 ? result.substring(0, 50) + '...' : result; 
+                    statusMessage.textContent = `Comando [${endpoint}] exitoso: ${displayResult}`;
+                    statusMessage.classList.remove('text-yellow-400');
+                    statusMessage.classList.add('text-green-400');
+                    return true;
+                } else {
+                    statusMessage.textContent = `Error ${response.status} en el comando [${endpoint}].`;
+                    statusMessage.classList.remove('text-yellow-400');
+                    statusMessage.classList.add('text-red-400');
+                    return false;
+                }
+            } catch (error) {
+                statusMessage.textContent = `Error de red: No se pudo conectar al ESP32. (fetch fallido en ${fullUrl})`;
+                statusMessage.classList.remove('text-yellow-400');
+                statusMessage.classList.add('text-red-400');
+                console.error("Error en sendCommand:", error);
+                return false;
+            }
+        }
+
+        // --- Manejadores de Eventos ---
+
+        flashButton.addEventListener('click', async () => {
+            const endpoint = isFlashOn ? '/control?var=flash&val=0' : '/control?var=flash&val=1';
+            
+            // Simulación de la respuesta del ESP32
+            const success = await sendCommand(endpoint); 
+            
+            if (success) {
+                isFlashOn = !isFlashOn;
+                
+                // Actualiza la UI
+                if (isFlashOn) {
+                    flashText.textContent = 'Apagar Flash';
+                    flashButton.classList.remove('bg-yellow-500', 'hover:bg-yellow-600');
+                    flashButton.classList.add('bg-gray-600', 'hover:bg-gray-700', 'text-white');
+                } else {
+                    flashText.textContent = 'Encender Flash';
+                    flashButton.classList.remove('bg-gray-600', 'hover:bg-gray-700', 'text-white');
+                    flashButton.classList.add('bg-yellow-500', 'hover:bg-yellow-600');
+                }
+            }
+        });
+
+        captureButton.addEventListener('click', async () => {
+            // El endpoint /capture en el ESP32 genera y devuelve la imagen estática.
+            statusMessage.textContent = "Tomando foto...";
+            
+            // Intentamos enviar el comando de captura (ej: http://ip/capture)
+            const success = await sendCommand('/capture'); 
+            
+            if (success) {
+                // Lo más simple es forzar al navegador a abrir la imagen de captura
+                // usando la URL completa.
+                const fullCaptureUrl = ESP32_BASE_URL + '/capture';
+
+                window.open(fullCaptureUrl, '_blank');
+
+                statusMessage.textContent = "¡Foto capturada! Abriendo en nueva pestaña (si la ruta es correcta).";
+            }
+        });
+
+        // --- Monitoreo del Stream ---
+        
+        // Muestra el indicador de carga si la imagen tarda más de 1 segundo en cargar
+        let loadTimer = setTimeout(() => {
+            loadingIndicator.classList.remove('hidden');
+            cameraStream.classList.add('opacity-50');
+        }, 1000);
+
+        // Oculta el indicador cuando la imagen del stream se carga con éxito
+        cameraStream.onload = () => {
+            clearTimeout(loadTimer);
+            loadingIndicator.classList.add('hidden');
+            cameraStream.classList.remove('opacity-50');
+            statusMessage.textContent = "Conectado. Stream en vivo.";
+            statusMessage.classList.remove('text-red-400', 'text-yellow-400');
+            statusMessage.classList.add('text-green-400');
+        };
+
+        // Si el stream falla (error 404, desconexión), muestra el error
+        cameraStream.onerror = () => {
+            clearTimeout(loadTimer);
+            loadingIndicator.classList.remove('hidden');
+            loadingIndicator.textContent = "Error al cargar el stream. Verifique la IP y la conexión del ESP32.";
+            cameraStream.src = 'https://placehold.co/600x400/991b1b/ffffff?text=STREAM+NO+DISPONIBLE'; // Placeholder de error
+            statusMessage.textContent = "STREAM DESCONECTADO o IP incorrecta. Verifique la variable ESP32_BASE_URL.";
+            statusMessage.classList.remove('text-green-400', 'text-yellow-400');
+            statusMessage.classList.add('text-red-400');
+        };
+
+    </script>
+</body>
+</html>
